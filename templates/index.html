@@ -379,7 +379,7 @@
                     <div class="card-body p-3">
                         <div class="d-flex justify-content-between align-items-center mb-2">
                             <h5 class="card-title h6 mb-0">Power Events</h5>
-                            <button class="btn btn-outline-secondary btn-sm" onclick="acknowledgeEvents()">
+                            <button class="btn btn-outline-secondary btn-sm" onclick="showPinModal()">
                                 <i class="bi bi-check2-all"></i> Mark All as Read
                             </button>
                         </div>
@@ -510,10 +510,47 @@
         </div>
     </div>
 
+    <!-- PIN Modal for Clearing Events -->
+    <div class="modal fade" id="pinModal" tabindex="-1" aria-labelledby="pinModalLabel" aria-hidden="true">
+        <div class="modal-dialog modal-sm">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="pinModalLabel">
+                        <i class="bi bi-shield-lock"></i> Security PIN Required
+                    </h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="text-muted mb-3">Enter your PIN to clear all power events:</p>
+                    <div class="mb-3">
+                        <label for="pinInput" class="form-label">PIN</label>
+                        <input type="password" class="form-control" id="pinInput" placeholder="Enter PIN" maxlength="10">
+                        <div class="invalid-feedback" id="pinError">
+                            Invalid PIN. Please try again.
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                    <button type="button" class="btn btn-primary" onclick="submitPin()">Clear Events</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/moment@2.29.4/moment.min.js"></script>
     <script>
+        // UI Reliability Improvements:
+        // - Added retry mechanism for failed API calls (3 retries with 2s backoff)
+        // - Improved error handling to prevent UI from going blank
+        // - Added fallback mechanism to restore data if UI appears blank
+        // - Consolidated update intervals to prevent race conditions
+        // - Added connection status tracking and user feedback
+        // - Prevented chart destruction on every update for better performance
+        // - Added graceful handling of empty data responses
+        
         let historyChart = null;
         let chartCycleInterval = null;
         let manualCycleActive = false;
@@ -851,70 +888,32 @@
                 }
             });
 
+            // Add chartType property for tracking
+            historyChart.chartType = type;
+
             // Apply current theme
             updateChartTheme(historyChart);
 
             return historyChart;
         }
 
+        // Replace the old updateHistoricalData function with the retry version
         function updateHistoricalData() {
-            const hours = document.getElementById('timeRange').value;
-            const type = document.getElementById('chartType').value;
-            
-            // Note: For periods longer than 24 hours, data is aggregated into 15-minute averages
-            // and limited to 200 data points maximum to prevent performance issues
-            
-            fetch(`/api/history?hours=${hours}`)
-                .then(response => response.json())
-                .then(data => {
-                    const chart = createChart(type);
-                    const labels = data.map(r => moment(r.timestamp).format('MM/DD HH:mm'));
-                    
-                    switch(type) {
-                        case 'load':
-                            chart.data.labels = labels;
-                            chart.data.datasets[0].data = data.map(r => parseFloat(r.data.LOADPCT));
-                            chart.data.datasets[1].data = data.map(r => parseFloat(r.data.WATTS));
-                            chart.data.datasets[2].data = data.map(r => parseFloat(r.data.AMPS || 0));
-                            break;
-                        case 'battery':
-                            chart.data.labels = labels;
-                            chart.data.datasets[0].data = data.map(r => parseFloat(r.data.BCHARGE));
-                            chart.data.datasets[1].data = data.map(r => parseFloat(r.data.TIMELEFT));
-                            break;
-
-                        case 'temperature':
-                            chart.data.labels = labels;
-                            chart.data.datasets[0].data = data.map(r => parseFloat(r.data.ITEMP));
-                            break;
-                        case 'voltage':
-                            chart.data.labels = labels;
-                            chart.data.datasets[0].data = data.map(r => parseFloat(r.data.LINEV));
-                            chart.data.datasets[1].data = data.map(r => parseFloat(r.data.OUTPUTV));
-                            break;
-                        case 'cost':
-                            chart.data.labels = labels;
-                            chart.data.datasets[0].data = data.map(r => parseFloat(r.data.COST_HOUR));
-                            chart.data.datasets[1].data = data.map(r => parseFloat(r.data.COST_DAILY));
-                            break;
-                        case 'amps':
-                            chart.data.labels = labels;
-                            chart.data.datasets[0].data = data.map(r => parseFloat(r.data.AMPS || 0));
-                            break;
-                    }
-                    
-                    chart.update('none'); // Prevent animation
-                })
-                .catch(error => console.error('Error fetching historical data:', error));
+            return updateHistoricalDataWithRetry();
+        }
+        
+        // Replace the old updatePowerEvents function with the retry version
+        function updatePowerEvents() {
+            return updatePowerEventsWithRetry();
         }
 
-        function acknowledgeEvents() {
-            if (!confirm('Mark all power events as read?')) {
-                return;
-            }
-            
+        function acknowledgeEvents(pin) {
             fetch('/api/events/acknowledge', {
-                method: 'POST'
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ pin: pin })
             })
             .then(response => {
                 if (!response.ok) {
@@ -931,48 +930,110 @@
                     </td>
                 `;
                 tbody.appendChild(row);
+                
+                // Hide loading state
+                hideLoadingState();
+                
+                // Close the modal
+                const modal = bootstrap.Modal.getInstance(document.getElementById('pinModal'));
+                modal.hide();
+                
+                // Show success message
+                showAlert('Events cleared successfully!', 'success');
             })
             .catch(error => {
                 console.error('Error acknowledging power events:', error);
-                alert('Failed to mark events as read. Please try again.');
+                
+                // Hide loading state
+                hideLoadingState();
+                
+                // Show error message
+                showAlert('Failed to clear events. Please check your PIN and try again.', 'danger');
             });
         }
 
-        function updatePowerEvents() {
-            fetch('/api/events')
-                .then(response => response.json())
-                .then(events => {
-                    const tbody = document.getElementById('eventsList');
-                    tbody.innerHTML = '';
-                    
-                    if (events.length === 0) {
-                        const row = document.createElement('tr');
-                        row.innerHTML = `
-                            <td colspan="4" class="text-center text-muted">
-                                <i class="bi bi-info-circle me-1"></i>No power events recorded
-                            </td>
-                        `;
-                        tbody.appendChild(row);
-                        return;
-                    }
-                    
-                    events.forEach(event => {
-                        const row = document.createElement('tr');
-                        const time = moment(event.timestamp).format('YYYY-MM-DD HH:mm:ss');
-                        const status = event.data.STATUS;
-                        const duration = event.data.TONBATT_FORMATTED || 'N/A';
-                        const details = `Battery: ${event.data.BCHARGE}%, Runtime: ${event.data.TIMELEFT}min`;
-                        
-                        row.innerHTML = `
-                            <td>${time}</td>
-                            <td>${status}</td>
-                            <td>${duration}</td>
-                            <td>${details}</td>
-                        `;
-                        tbody.appendChild(row);
-                    });
-                })
-                .catch(error => console.error('Error fetching power events:', error));
+        function showPinModal() {
+            // Reset the form
+            document.getElementById('pinInput').value = '';
+            document.getElementById('pinInput').classList.remove('is-invalid');
+            
+            // Reset loading state
+            hideLoadingState();
+            
+            // Show the modal
+            const modal = new bootstrap.Modal(document.getElementById('pinModal'));
+            modal.show();
+            
+            // Focus on the PIN input
+            setTimeout(() => {
+                document.getElementById('pinInput').focus();
+            }, 500);
+        }
+
+        function submitPin() {
+            const pin = document.getElementById('pinInput').value.trim();
+            
+            if (!pin) {
+                document.getElementById('pinInput').classList.add('is-invalid');
+                return;
+            }
+            
+            // Remove any previous error state
+            document.getElementById('pinInput').classList.remove('is-invalid');
+            
+            // Show loading state
+            showLoadingState();
+            
+            // Submit the PIN
+            acknowledgeEvents(pin);
+        }
+
+        function showLoadingState() {
+            // Disable the submit button and show loading spinner
+            const submitBtn = document.querySelector('#pinModal .btn-primary');
+            const originalText = submitBtn.innerHTML;
+            
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>Processing...';
+            
+            // Store original button state for restoration
+            submitBtn.setAttribute('data-original-text', originalText);
+            
+            // Disable the PIN input
+            document.getElementById('pinInput').disabled = true;
+        }
+
+        function hideLoadingState() {
+            // Re-enable the submit button and restore original text
+            const submitBtn = document.querySelector('#pinModal .btn-primary');
+            const originalText = submitBtn.getAttribute('data-original-text');
+            
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = originalText || 'Clear Events';
+            
+            // Re-enable the PIN input
+            document.getElementById('pinInput').disabled = false;
+        }
+
+        function showAlert(message, type) {
+            // Create alert element
+            const alertDiv = document.createElement('div');
+            alertDiv.className = `alert alert-${type} alert-dismissible fade show position-fixed`;
+            alertDiv.style.cssText = 'top: 20px; right: 20px; z-index: 9999; min-width: 300px;';
+            alertDiv.innerHTML = `
+                ${message}
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+            `;
+            
+            // Add to page
+            document.body.appendChild(alertDiv);
+            
+            // Auto-remove after 5 seconds
+            setTimeout(() => {
+                if (alertDiv.parentNode) {
+                    alertDiv.remove();
+                }
+            }, 5000);
         }
 
         function updateUI(data) {
@@ -1114,12 +1175,12 @@
                     if (data && data.STATUS && !data.error) {
                         lastKnownData = data;
                         consecutiveFailures = 0;
+                        lastSuccessfulUpdate = Date.now();
                         saveLastKnownData(data);
                         updateUI(data);
                         
-                        // Reset status indicators to normal
-                        document.getElementById('statusDot').className = 'status-indicator status-online';
-                        document.getElementById('statusText').className = 'h5 mb-0';
+                        // Update connection status
+                        updateConnectionStatus('connected', data.STATUS);
                     } else if (data && data.error) {
                         // API returned an error response
                         throw new Error(data.error);
@@ -1137,18 +1198,25 @@
                         updateUI(lastKnownData);
                         
                         // Update status to show we're using cached data
-                        document.getElementById('statusText').textContent = lastKnownData.STATUS + ' (cached)';
-                        document.getElementById('statusText').className = 'h5 mb-0 warning';
-                        document.getElementById('statusDot').className = 'status-indicator status-online';
+                        updateConnectionStatus('cached', `${lastKnownData.STATUS} (cached)`);
+                        
+                        // Show warning after 3 failures
+                        if (consecutiveFailures >= 3) {
+                            showConnectionWarning('Using cached data due to connection issues. Retrying...');
+                        }
                     } else if (consecutiveFailures > 10) {
                         // After 10 failures, show offline status
-                        document.getElementById('statusDot').className = 'status-indicator status-offline';
-                        document.getElementById('statusText').textContent = 'Offline';
-                        document.getElementById('statusText').className = 'h5 mb-0 danger';
+                        updateConnectionStatus('offline', 'Offline');
                         console.log('Too many consecutive failures, showing offline status');
                         
                         // Clear the UI to show offline state
                         clearUI();
+                        
+                        // Show error message
+                        showConnectionWarning('Connection lost. Please check your network connection.');
+                    } else {
+                        // Show error status for intermediate failures
+                        updateConnectionStatus('error', 'Connection Error');
                     }
                 });
         }
@@ -1246,15 +1314,25 @@
         // Update power stats every 5 seconds
         setInterval(fetchPowerStats, 5000);
 
-        // Update historical data based on time range
+        // Update historical data based on time range - consolidated to prevent race conditions
+        let lastHistoricalUpdate = 0;
+        const HISTORICAL_UPDATE_INTERVAL = 5000; // 5 seconds minimum between updates
+        
         setInterval(() => {
             if (historyChart) {
+                const now = Date.now();
                 const timeRange = parseFloat(document.getElementById('timeRange').value);
-                // Update every second for 5-minute view, otherwise every 5 seconds
-                if (timeRange === 0.0833) {
-                    updateHistoricalData();
-                } else if (Date.now() % 5000 === 0) {
-                    updateHistoricalData();
+                
+                // Only update if enough time has passed since last update
+                if (now - lastHistoricalUpdate >= HISTORICAL_UPDATE_INTERVAL) {
+                    // Update every 5 seconds for 5-minute view, otherwise every 10 seconds
+                    if (timeRange === 0.0833) {
+                        updateHistoricalData();
+                        lastHistoricalUpdate = now;
+                    } else if (now % 10000 === 0) { // Every 10 seconds for longer ranges
+                        updateHistoricalData();
+                        lastHistoricalUpdate = now;
+                    }
                 }
             }
         }, 1000);
@@ -1265,6 +1343,18 @@
         });
         document.getElementById('timeRange').addEventListener('change', () => {
             updateHistoricalData();
+        });
+
+        // PIN input event listener for Enter key
+        document.addEventListener('DOMContentLoaded', function() {
+            const pinInput = document.getElementById('pinInput');
+            if (pinInput) {
+                pinInput.addEventListener('keypress', function(e) {
+                    if (e.key === 'Enter') {
+                        submitPin();
+                    }
+                });
+            }
         });
 
         function setCycleButtonState(active) {
@@ -1398,6 +1488,251 @@
         // Update power events every minute
         setInterval(updatePowerEvents, 5000);
         updateClientTime();
+
+        // Add fallback mechanism to restore data if UI goes blank
+        let lastHistoricalData = null;
+        let lastPowerEvents = null;
+        
+        function restoreLastKnownData() {
+            if (lastHistoricalData && historyChart) {
+                console.log('Restoring last known historical data');
+                updateHistoricalData();
+            }
+            
+            if (lastPowerEvents) {
+                console.log('Restoring last known power events');
+                updatePowerEvents();
+            }
+        }
+        
+        // Auto-restore data if UI appears to be blank
+        function checkUIHealth() {
+            const chartHasData = historyChart && historyChart.data && historyChart.data.labels && historyChart.data.labels.length > 0;
+            const eventsHaveData = document.getElementById('eventsList') && document.getElementById('eventsList').children.length > 0;
+            
+            if (!chartHasData || !eventsHaveData) {
+                console.log('UI appears to be blank, attempting to restore data...');
+                restoreLastKnownData();
+            }
+        }
+        
+        // Check UI health every 30 seconds
+        setInterval(checkUIHealth, 30000);
+
+        // Add retry mechanism for failed API calls
+        let retryCount = 0;
+        const MAX_RETRIES = 3;
+        const RETRY_DELAY = 2000; // 2 seconds
+        
+        function retryWithBackoff(fn, retries = MAX_RETRIES) {
+            return fn().catch(error => {
+                if (retries > 0) {
+                    console.log(`API call failed, retrying in ${RETRY_DELAY}ms... (${retries} retries left)`);
+                    return new Promise(resolve => {
+                        setTimeout(() => {
+                            resolve(retryWithBackoff(fn, retries - 1));
+                        }, RETRY_DELAY);
+                    });
+                }
+                throw error;
+            });
+        }
+        
+        // Wrapper functions with retry logic
+        function updateHistoricalDataWithRetry() {
+            return retryWithBackoff(() => {
+                const hours = document.getElementById('timeRange').value;
+                const type = document.getElementById('chartType').value;
+                
+                return fetch(`/api/history?hours=${hours}`)
+                    .then(response => {
+                        if (!response.ok) {
+                            throw new Error(`HTTP ${response.status}`);
+                        }
+                        return response.json();
+                    });
+            }).then(data => {
+                // Store last known data for fallback
+                lastHistoricalData = { hours: document.getElementById('timeRange').value, type: document.getElementById('chartType').value, data };
+                
+                // Handle empty or invalid data gracefully
+                if (!data || !Array.isArray(data) || data.length === 0) {
+                    console.log('No historical data available for the selected time range');
+                    // Don't destroy the chart, just show empty state
+                    if (historyChart) {
+                        historyChart.data.labels = [];
+                        historyChart.data.datasets.forEach(dataset => {
+                            dataset.data = [];
+                        });
+                        historyChart.update('none');
+                    }
+                    return;
+                }
+
+                // Only create chart if it doesn't exist or type changed
+                if (!historyChart || historyChart.config.type !== 'line') {
+                    createChart(document.getElementById('chartType').value);
+                } else if (historyChart.chartType !== document.getElementById('chartType').value) {
+                    // Update chart type without destroying
+                    const config = chartConfigs[document.getElementById('chartType').value];
+                    historyChart.options.plugins.title.text = config.title;
+                    historyChart.options.scales = config.scales;
+                    historyChart.chartType = document.getElementById('chartType').value;
+                }
+
+                const chart = historyChart;
+                const labels = data.map(r => moment(r.timestamp).format('MM/DD HH:mm'));
+                
+                // Clear existing data
+                chart.data.labels = [];
+                chart.data.datasets.forEach(dataset => {
+                    dataset.data = [];
+                });
+                
+                const type = document.getElementById('chartType').value;
+                switch(type) {
+                    case 'load':
+                        chart.data.labels = labels;
+                        chart.data.datasets[0].data = data.map(r => parseFloat(r.data.LOADPCT) || 0);
+                        chart.data.datasets[1].data = data.map(r => parseFloat(r.data.WATTS) || 0);
+                        chart.data.datasets[2].data = data.map(r => parseFloat(r.data.AMPS || 0));
+                        break;
+                    case 'battery':
+                        chart.data.labels = labels;
+                        chart.data.datasets[0].data = data.map(r => parseFloat(r.data.BCHARGE) || 0);
+                        chart.data.datasets[1].data = data.map(r => parseFloat(r.data.TIMELEFT) || 0);
+                        break;
+                    case 'temperature':
+                        chart.data.labels = labels;
+                        chart.data.datasets[0].data = data.map(r => parseFloat(r.data.ITEMP) || 0);
+                        break;
+                    case 'voltage':
+                        chart.data.labels = labels;
+                        chart.data.datasets[0].data = data.map(r => parseFloat(r.data.LINEV) || 0);
+                        chart.data.datasets[1].data = data.map(r => parseFloat(r.data.OUTPUTV) || 0);
+                        break;
+                    case 'cost':
+                        chart.data.labels = labels;
+                        chart.data.datasets[0].data = data.map(r => parseFloat(r.data.COST_HOUR) || 0);
+                        chart.data.datasets[1].data = data.map(r => parseFloat(r.data.COST_DAILY) || 0);
+                        break;
+                    case 'amps':
+                        chart.data.labels = labels;
+                        chart.data.datasets[0].data = data.map(r => parseFloat(r.data.AMPS || 0));
+                        break;
+                }
+                
+                chart.update('none'); // Prevent animation
+            }).catch(error => {
+                console.error('Error fetching historical data after retries:', error);
+                // Don't clear the chart on error, keep existing data
+                // Just log the error and continue
+            });
+        }
+        
+        function updatePowerEventsWithRetry() {
+            return retryWithBackoff(() => {
+                return fetch('/api/events')
+                    .then(response => {
+                        if (!response.ok) {
+                            throw new Error(`HTTP ${response.status}`);
+                        }
+                        return response.json();
+                    });
+            }).then(events => {
+                // Store last known data for fallback
+                lastPowerEvents = events;
+                
+                const tbody = document.getElementById('eventsList');
+                
+                // Handle empty events gracefully
+                if (!events || !Array.isArray(events) || events.length === 0) {
+                    tbody.innerHTML = `
+                        <tr>
+                            <td colspan="4" class="text-center text-muted">
+                                <i class="bi bi-info-circle me-1"></i>No power events recorded
+                            </td>
+                        </tr>
+                    `;
+                    return;
+                }
+                
+                // Clear existing rows
+                tbody.innerHTML = '';
+                
+                events.forEach(event => {
+                    const row = document.createElement('tr');
+                    const time = moment(event.timestamp).format('YYYY-MM-DD HH:mm:ss');
+                    const status = event.data.STATUS || 'Unknown';
+                    const duration = event.data.TONBATT_FORMATTED || 'N/A';
+                    const details = `Battery: ${event.data.BCHARGE || 'N/A'}%, Runtime: ${event.data.TIMELEFT || 'N/A'}min`;
+                    
+                    row.innerHTML = `
+                        <td>${time}</td>
+                        <td>${status}</td>
+                        <td>${duration}</td>
+                        <td>${details}</td>
+                    `;
+                    tbody.appendChild(row);
+                });
+            }).catch(error => {
+                console.error('Error fetching power events after retries:', error);
+                // Don't clear the table on error, keep existing data
+                // Just log the error and continue
+            });
+        }
+
+        // Add connection status tracking
+        let connectionStatus = 'connected';
+        let lastSuccessfulUpdate = Date.now();
+        
+        function updateConnectionStatus(status, message = '') {
+            connectionStatus = status;
+            const statusText = document.getElementById('statusText');
+            const statusDot = document.getElementById('statusDot');
+            
+            switch(status) {
+                case 'connected':
+                    statusDot.className = 'status-indicator status-online';
+                    statusText.className = 'h5 mb-0 success';
+                    break;
+                case 'cached':
+                    statusDot.className = 'status-indicator status-online';
+                    statusText.className = 'h5 mb-0 warning';
+                    break;
+                case 'offline':
+                    statusDot.className = 'status-indicator status-offline';
+                    statusText.className = 'h5 mb-0 danger';
+                    break;
+                case 'error':
+                    statusDot.className = 'status-indicator status-offline';
+                    statusText.className = 'h5 mb-0 danger';
+                    break;
+            }
+            
+            if (message) {
+                statusText.textContent = message;
+            }
+        }
+        
+        function showConnectionWarning(message, duration = 5000) {
+            const warningDiv = document.createElement('div');
+            warningDiv.className = 'alert alert-warning alert-dismissible fade show position-fixed';
+            warningDiv.style.cssText = 'top: 20px; left: 20px; z-index: 9999; min-width: 300px;';
+            warningDiv.innerHTML = `
+                <i class="bi bi-exclamation-triangle me-2"></i>
+                <strong>Connection Warning:</strong> ${message}
+                <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+            `;
+            
+            document.body.appendChild(warningDiv);
+            
+            setTimeout(() => {
+                if (warningDiv.parentNode) {
+                    warningDiv.remove();
+                }
+            }, duration);
+        }
     </script>
 </body>
 </html> 

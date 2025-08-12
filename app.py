@@ -20,6 +20,9 @@ POWER_FACTOR = float(os.getenv('POWER_FACTOR', 0.9))  # Actual power factor (270
 NOMINAL_VOLTAGE = int(os.getenv('NOMINAL_VOLTAGE', 120))  # Nominal voltage for warnings
 ELECTRICITY_RATE = float(os.getenv('ELECTRICITY_RATE', 0.124))  # Cost per kWh in dollars
 
+# Security Configuration
+CLEAR_EVENTS_PIN = os.getenv('CLEAR_EVENTS_PIN', '1234')  # PIN for clearing power events
+
 app = Flask(__name__)
 
 def calculate_watts(load_percent):
@@ -350,9 +353,31 @@ def health():
 
 @app.route('/api/events/acknowledge', methods=['POST'])
 def acknowledge_events():
-    """Mark all power events as read."""
+    """Mark all power events as read. Requires valid PIN."""
     try:
+        # Get PIN from request body
+        data = request.get_json()
+        if not data or 'pin' not in data:
+            return jsonify({
+                'status': 'error',
+                'message': 'PIN is required',
+                'timestamp': datetime.now().isoformat()
+            }), 400
+        
+        pin = data['pin']
+        
+        # Validate PIN against app configuration
+        if pin != CLEAR_EVENTS_PIN:
+            app.logger.warning(f"Invalid PIN attempt: {pin}")
+            return jsonify({
+                'status': 'error',
+                'message': 'Invalid PIN',
+                'timestamp': datetime.now().isoformat()
+            }), 401
+        
+        # PIN is valid, proceed to clear events
         if database.clear_power_events():
+            app.logger.info("Power events cleared successfully")
             return jsonify({
                 'status': 'success',
                 'message': 'Power events cleared successfully',

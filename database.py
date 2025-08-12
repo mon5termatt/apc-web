@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 import json
 import os
 
+
+
 def init_db():
     """Initialize the database with required tables."""
     conn = sqlite3.connect('ups_history.db')
@@ -332,6 +334,7 @@ def get_power_statistics(days=7):
 
 def clear_power_events():
     """Mark all current power events as acknowledged."""
+    
     conn = sqlite3.connect('ups_history.db')
     c = conn.cursor()
     
@@ -347,6 +350,7 @@ def clear_power_events():
         )
         
         conn.commit()
+        print(f"Successfully acknowledged {len(events)} power events")
         return True
     except Exception as e:
         print(f"Error acknowledging power events: {e}")
